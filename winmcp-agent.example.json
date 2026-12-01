@@ -1,0 +1,16 @@
+{
+  "site_name": "Store 12 - Till 2",
+  "port": 8765,
+  "listen_ip": "",
+  "token": "",
+  "allowed_networks": [
+    "100.64.0.0/10"
+  ],
+  "allow_exec": true,
+  "allow_modify": true,
+  "allow_screenshot": true,
+  "read_only": false,
+  "max_exec_timeout_seconds": 600,
+  "max_output_kb": 512,
+  "log_retention_days": 30
+}
