@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-10
+
+### Added
+- `--silent` mode: background agent with no tray icon, no console output and no message boxes, for unattended installs (e.g. over RustDesk). Output goes to `logs\agent.log` only; the process runs until killed or until `self_uninstall` stops it.
+- `self_uninstall` tool (23rd): removes the firewall rule, stops the agent and deletes all agent files at the end of a remote session. The exe cannot delete itself while running, so a detached hidden `cmd.exe` waits for the exit and cleans up; plain `rmdir` (no `/s`) only removes folders it emptied, so unrelated files next to the exe are never touched.
+- `firewall.RemoveRule` (used by `self_uninstall`; reports "removed" vs "absent").
+- Silent remote install workflow: `winmcp-install.ps1` (hosted at `cp.masoft.com.tr`) with stable unversioned download URLs — one-line install, update-in-place (config/token kept) and `-Uninstall`.
+- `--setup-firewall` combined with `--silent` suppresses the success/error message boxes (exit code only), so installer scripts can check the outcome.
+
+### Changed
+- The MCP server instructions now tell the client to call `self_uninstall` only on the technician's explicit confirmation.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

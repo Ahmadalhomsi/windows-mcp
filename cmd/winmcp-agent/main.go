@@ -35,6 +35,7 @@ func main() {
 		showVersion   = flag.Bool("version", false, "print version and exit")
 		cfgPath       = flag.String("config", "", "config file path (default: next to the exe, or %LOCALAPPDATA%\\WinMCP)")
 		headless      = flag.Bool("headless", false, "run without tray icon, logging to the console (for testing)")
+		silent        = flag.Bool("silent", false, "run in the background: no tray icon, no console output and no message boxes (for silent remote installs)")
 		printConn     = flag.Bool("print-connection", false, "print client configuration snippets and exit")
 		setupFirewall = flag.Bool("setup-firewall", false, "create the Windows Firewall rule (requires admin) and exit")
 		waitInstance  = flag.Bool("wait-instance", false, "wait for a previous instance to exit (used when restarting elevated)")
@@ -53,7 +54,7 @@ func main() {
 
 	store, err := config.Load(*cfgPath)
 	if err != nil {
-		fatal(cli, "Cannot load configuration:\n"+err.Error())
+		fatal(cli, *silent, "Cannot load configuration:\n"+err.Error())
 	}
 	cfg := store.Get()
 	logDir := filepath.Join(store.Dir(), "logs")
@@ -67,19 +68,23 @@ func main() {
 		defer cancel()
 		if err := firewall.EnsureRule(ctx, exe, cfg.Port, cfg.AllowedNetworks); err != nil {
 			log.Error("firewall setup failed", "err", err)
-			winutil.MessageBox(buildinfo.ProductName, "Could not create the firewall rule:\n"+err.Error(), winutil.MBError)
+			if !*silent {
+				winutil.MessageBox(buildinfo.ProductName, "Could not create the firewall rule:\n"+err.Error(), winutil.MBError)
+			}
 			os.Exit(1)
 		}
 		log.Info("firewall rule created", "port", cfg.Port)
-		winutil.MessageBox(buildinfo.ProductName,
-			fmt.Sprintf("Firewall rule \"%s\" created.\nInbound TCP %d is allowed from %v only.", firewall.RuleName, cfg.Port, cfg.AllowedNetworks),
-			winutil.MBInfo)
+		if !*silent {
+			winutil.MessageBox(buildinfo.ProductName,
+				fmt.Sprintf("Firewall rule \"%s\" created.\nInbound TCP %d is allowed from %v only.", firewall.RuleName, cfg.Port, cfg.AllowedNetworks),
+				winutil.MBInfo)
+		}
 		return
 	}
 
 	al, err := audit.New(logDir, cfg.LogRetentionDays)
 	if err != nil {
-		fatal(cli, "Cannot open log folder:\n"+err.Error())
+		fatal(cli, *silent, "Cannot open log folder:\n"+err.Error())
 	}
 	defer al.Close()
 
@@ -101,12 +106,12 @@ func main() {
 	if errors.Is(err, winutil.ErrAlreadyRunning) {
 		if cli {
 			fmt.Fprintln(os.Stderr, "already running")
-		} else {
+		} else if !*silent {
 			winutil.MessageBox(buildinfo.ProductName, buildinfo.ProductName+" is already running.\nLook for its icon in the notification area (system tray).", winutil.MBInfo)
 		}
 		os.Exit(2)
 	} else if err != nil {
-		fatal(cli, "Single-instance check failed: "+err.Error())
+		fatal(cli, *silent, "Single-instance check failed: "+err.Error())
 	}
 	defer release()
 
@@ -115,6 +120,8 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	// self_uninstall stops the agent through this hook.
+	a.SetOnExit(func() { cancel() })
 
 	if a.Elevated() {
 		go func() {
@@ -129,6 +136,16 @@ func main() {
 	}
 
 	go a.Run(ctx)
+
+	if *silent {
+		// Background mode: no tray icon, no console, no interaction. The
+		// process runs until it is killed, the session ends, or
+		// self_uninstall stops it. Output goes to logs\agent.log only.
+		log.Info("running silent (no tray icon, no console output)")
+		<-ctx.Done()
+		a.Shutdown()
+		return
+	}
 
 	if *headless {
 		fmt.Printf("%s running headless. Ctrl+C to stop.\n\n%s\n", buildinfo.String(), a.PlainInfo())
@@ -184,10 +201,11 @@ func setupLogging(dir string, console bool) (*slog.Logger, func()) {
 	}
 }
 
-func fatal(cli bool, msg string) {
-	if cli {
+func fatal(cli, silent bool, msg string) {
+	if cli || silent {
 		fmt.Fprintln(os.Stderr, msg)
-	} else {
+	}
+	if !cli && !silent {
 		winutil.MessageBox(buildinfo.ProductName, msg, winutil.MBError)
 	}
 	os.Exit(1)

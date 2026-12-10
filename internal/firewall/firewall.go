@@ -52,3 +52,24 @@ New-NetFirewallRule -DisplayName $A.name -Direction Inbound -Action Allow -Proto
 	}
 	return nil
 }
+
+// RemoveRule deletes the inbound rule and reports what happened: "removed",
+// "absent" (no rule existed - not an error) or an error. Like EnsureRule,
+// removing requires administrator rights; callers should report a hint for
+// manual removal when they are not elevated.
+func RemoveRule(ctx context.Context) (string, error) {
+	res, err := psrun.Run(ctx, `
+$ErrorActionPreference = 'Stop'
+$r = Get-NetFirewallRule -DisplayName $A.name -ErrorAction SilentlyContinue
+if ($r) { Remove-NetFirewallRule -DisplayName $A.name -ErrorAction Stop; 'removed' } else { 'absent' }
+`, ruleArgs{Name: RuleName}, 30*time.Second, 16<<10)
+	if err != nil {
+		return "", err
+	}
+	switch status := strings.TrimSpace(res.Stdout); status {
+	case "removed", "absent":
+		return status, nil
+	default:
+		return "", fmt.Errorf("%s", strings.TrimSpace(res.Stderr))
+	}
+}

@@ -9,7 +9,7 @@ A portable Windows 10/11 tray app that lets an AI agent on a technician's PC (op
 │ Code (MCP client)    │ ─────────────────────────────────────────────▶ │  ├ bound to wt0 only      │
 └──────────────────────┘                                                │  ├ IP allowlist + token   │
                                                                         │  ├ audit log              │
-                                                                        │  └ 22 diagnostic tools    │
+                                                                        │  └ 23 diagnostic tools    │
                                                                         └───────────────────────────┘
 ```
 
@@ -77,6 +77,34 @@ To check a new deployment from your own PC:
 go run ./tools/mcpcheck -url http://100.95.12.34:8765/mcp -token <token> -all
 ```
 
+### 2b. Silent remote install (RustDesk / one-liner)
+
+For unattended installs over a remote-control session, host the exe and an
+installer script on your download server (see `cp.masoft.com.tr` /
+`mapos-shorts`):
+
+- `https://cp.masoft.com.tr/api/download/winmcp` → `winmcp-agent.exe`
+- `https://cp.masoft.com.tr/api/download/winmcp-ps1` → `winmcp-install.ps1`
+
+Then, in the RustDesk terminal on the customer PC, one line installs it
+silently — no window, no tray icon, nothing on the desktop; it runs elevated
+from `C:\ProgramData\WinMCP` and prints the MCP URL and token at the end:
+
+```
+powershell -c "iwr https://cp.masoft.com.tr/api/download/winmcp-ps1 -OutFile $env:TEMP\w.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\w.ps1"
+```
+
+Options: `-Site KASA-2` (label), `-Token <fleet-token>`, `-Port 8765`,
+`-InstallDir D:\WinMCP`. Re-running the same command updates the agent and
+keeps the config, so the URL and token stay valid.
+
+When the session is over, either ask the AI to call the `self_uninstall`
+tool (it removes the firewall rule, stops the agent and deletes its files),
+or run the same one-liner with `-Uninstall`.
+
+Deploy a new version: `.\build.ps1` → copy `dist\<version>\winmcp-agent.exe`
+to `public\winmcp-agent.exe` (stable URL) and re-run the installer on the PC.
+
 ## Tray icon
 
 | Colour | Meaning |
@@ -109,6 +137,7 @@ Menu: status line, connected technician IP, last action, show/copy connection in
 | `take_screenshot` | screen | Every display (including a customer-facing second screen), JPEG/PNG |
 | `run_powershell`, `run_cmd` | exec | Arbitrary commands: hidden, with timeout, the whole process tree killed on timeout, output capped |
 | `kill_process`, `control_service`, `write_file` | modify | State changes (`write_file` keeps a `.bak` backup) |
+| `self_uninstall` | modify | End of session: removes the firewall rule, stops the agent and deletes all agent files (the exe deletes itself via a detached cleanup helper) |
 
 The MCP server also sends instructions to the AI: read-only diagnostics first, ask before changing anything, and never reboot or disconnect a live POS without approval.
 
@@ -121,7 +150,7 @@ There are several layers. Each one blocks access on its own:
 3. **Windows Firewall rule:** limited to this exe, this port and `allowed_networks`.
 4. **Source-IP allowlist** in the agent (`allowed_networks`, default `100.64.0.0/10`).
 5. **Bearer token**, compared in constant time. After 10 failed attempts, an IP is blocked for 5 minutes.
-6. **Local user control:** pause access or switch to read-only mode at any time.
+6. **Local user control:** pause access or switch to read-only mode at any time (tray mode only — in `--silent` mode there is no tray icon, so this layer is absent; the token, NetBird binding, IP allowlist and audit log still apply, and `self_uninstall` / the installer one-liner remove the agent).
 7. **Permissions** in the config: `allow_exec`, `allow_modify`, `allow_screenshot`, `read_only`.
 8. **Audit trail:** every call (time, client IP, tool, arguments, duration, result) goes to `logs\audit-YYYY-MM-DD.jsonl` and is kept for `log_retention_days`.
 
@@ -159,7 +188,9 @@ winmcp-agent.exe                    normal tray mode
   --version                         print version
   --print-connection                print opencode / Claude Code snippets
   --headless                        no tray, log to console (testing)
+  --silent                          no tray, no console, no message boxes (background mode; used by the silent installer)
   --setup-firewall                  create the firewall rule (admin) and exit
+                                     (combine with --silent to suppress the message boxes)
 ```
 
 ## Versioning and releases

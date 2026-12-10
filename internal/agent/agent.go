@@ -74,6 +74,7 @@ type Agent struct {
 	elevated bool
 	started  time.Time
 	handler  http.Handler
+	toolsEnv *tools.Env
 
 	paused atomic.Bool
 
@@ -113,14 +114,16 @@ func New(cfg *config.Store, al *audit.Logger, log *slog.Logger) *Agent {
 		Logger:       log.With("component", "mcp"),
 		Capabilities: &mcp.ServerCapabilities{},
 	})
-	tools.Register(server, &tools.Env{
+	env := &tools.Env{
 		Config:     cfg,
 		Audit:      al,
 		OnCall:     a.onCall,
 		Started:    a.started,
 		ListenAddr: a.Addr,
 		Elevated:   a.elevated,
-	})
+	}
+	tools.Register(server, env)
+	a.toolsEnv = env
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{SessionTimeout: time.Hour, Logger: log.With("component", "http")})
 
@@ -153,7 +156,8 @@ This is likely a live point-of-sale or business PC with a cashier using it right
 2. Form a hypothesis from evidence before changing anything.
 3. Before any change (kill_process, control_service, write_file, or a run_powershell/run_cmd that modifies state) explain what and why and get the technician's confirmation.
 4. Never reboot, log off, shut down, disable networking/NetBird, or delete data without explicit approval - you would lose the connection or disrupt sales.
-5. The local user can pause access or switch the agent to read-only mode at any time; a policy error means respect it.`,
+5. The local user can pause access or switch the agent to read-only mode at any time; a policy error means respect it.
+6. self_uninstall removes the agent from this PC entirely (firewall rule, process, files) and drops the connection - call it only when the technician explicitly confirms the support session is over.`,
 		host, site, buildinfo.ProductName, buildinfo.Version, who, elev)
 }
 
@@ -177,6 +181,10 @@ func (a *Agent) Kick() {
 
 // Elevated reports whether the agent runs as administrator.
 func (a *Agent) Elevated() bool { return a.elevated }
+
+// SetOnExit registers the callback the self_uninstall tool uses to stop the
+// agent. Call it after the run context is created; it must be idempotent.
+func (a *Agent) SetOnExit(f func()) { a.toolsEnv.OnExit = f }
 
 // Addr returns the current listen address or "".
 func (a *Agent) Addr() string {

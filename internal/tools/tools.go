@@ -41,6 +41,9 @@ type Env struct {
 	Started    time.Time
 	ListenAddr func() string
 	Elevated   bool
+	// OnExit, when set, is invoked by self_uninstall to stop the agent
+	// (wired by cmd/winmcp-agent). It must be safe to call from any goroutine.
+	OnExit func()
 }
 
 // ErrPolicy is returned when a tool is disabled on this PC.
@@ -180,4 +183,5 @@ func Register(s *mcp.Server, env *Env) {
 	registerRegistry(s, env)
 	registerExec(s, env)
 	registerScreenshot(s, env)
+	registerSelfUninstall(s, env)
 }
