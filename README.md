@@ -15,7 +15,7 @@ A portable Windows 10/11 tray app that lets an AI agent on a technician's PC (op
 
 - **Portable:** one `.exe`. No installer, no service, no auto-start. Copy it, double-click it, close it when you're done.
 - **Visible:** it runs in the tray. The icon colour shows the state, and the user can pause access or switch to read-only mode.
-- **Only reachable over NetBird:** it listens on the NetBird IP only, never on LAN or Wi-Fi.
+- **Never on LAN or Wi-Fi:** it listens on the NetBird IP, plus `127.0.0.1` so a RustDesk tunnel works when NetBird is down.
 - **Versioned:** semantic version embedded in the exe (Explorer → Properties → Details), `--version`, MCP server info and every audit entry.
 
 ## Quick start
@@ -88,10 +88,23 @@ installer script on your download server (see `cp.masoft.com.tr` /
 
 Then, in the RustDesk terminal on the customer PC, one line installs it
 silently — no window, no tray icon, nothing on the desktop; it runs elevated
-from `C:\ProgramData\WinMCP` and prints the MCP URL and token at the end:
+from `C:\ProgramData\WinMCP` and prints the MCP URL and token at the end.
+Same fleet pattern as the inPOS sidecar updater (`curl.exe`, because iwr's
+progress bar crashes in the RustDesk console):
 
 ```
-powershell -c "iwr https://cp.masoft.com.tr/api/download/winmcp-ps1 -OutFile $env:TEMP\w.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\w.ps1"
+curl.exe -sL -o $env:TEMP\w.ps1 https://cp.masoft.com.tr/api/download/winmcp-ps1; powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\w.ps1
+```
+
+Paste it at the customer **PowerShell** prompt. One UAC prompt appears — on
+the customer's screen (approve it from the main RustDesk remote-control
+view, which can click the secure desktop, or let the person at the PC click
+it). Windows cancels an unapproved prompt after ~2 minutes; the installer
+now announces the prompt, shows a wait counter and reports if it was never
+approved. On a PC without `curl.exe` (Win10 < 1803) use this fallback:
+
+```
+powershell -NoProfile -c "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Set-Variable ProgressPreference SilentlyContinue; iwr https://cp.masoft.com.tr/api/download/winmcp-ps1 -OutFile $env:TEMP\w.ps1 -UseBasicParsing; powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\w.ps1"
 ```
 
 Options: `-Site KASA-2` (label), `-Token <fleet-token>`, `-Port 8765`,
@@ -104,6 +117,22 @@ or run the same one-liner with `-Uninstall`.
 
 Deploy a new version: `.\build.ps1` → copy `dist\<version>\winmcp-agent.exe`
 to `public\winmcp-agent.exe` (stable URL) and re-run the installer on the PC.
+The installer script's canonical copy is `deploy\winmcp-install.ps1` in this
+repo (same convention as the inPOS sidecar's `update-sidecar.ps1`); after
+changing it, copy it to `mapos-shorts\public\winmcp-install.ps1` and
+redeploy cp.
+
+### 2c. When NetBird is down: RustDesk tunnel
+
+The agent also listens on `127.0.0.1` (`local_tunnel`, on by default), so it
+can be reached without NetBird, for example to repair NetBird itself:
+
+1. On the technician PC, open RustDesk, enter the customer's ID and choose **TCP tunneling**.
+2. Add local port `18765`, remote host `127.0.0.1`, remote port `8765`, and keep the window open.
+3. Use `http://127.0.0.1:18765/mcp` with the PC's usual token.
+
+If the tunnel is refused, enable **Settings → Security → Permissions → Enable
+TCP tunneling** in the customer's RustDesk.
 
 ## Tray icon
 
@@ -146,15 +175,15 @@ The MCP server also sends instructions to the AI: read-only diagnostics first, a
 There are several layers. Each one blocks access on its own:
 
 1. **NetBird ACLs** (recommended): add a group `support-techs` and a group `pos-clients`, and allow only `support-techs → pos-clients` on TCP 8765.
-2. **Bind address:** the agent listens on the NetBird IP only. It is not reachable from the store LAN or Wi-Fi.
+2. **Bind address:** the agent listens on the NetBird IP and on `127.0.0.1` only. It is not reachable from the store LAN or Wi-Fi. Anything running on the PC itself can reach `127.0.0.1`, but still needs the token; the silent installer makes `C:\ProgramData\WinMCP` readable by administrators only for that reason. Set `local_tunnel` to `false` to listen on NetBird only.
 3. **Windows Firewall rule:** limited to this exe, this port and `allowed_networks`.
-4. **Source-IP allowlist** in the agent (`allowed_networks`, default `100.64.0.0/10`).
+4. **Source-IP allowlist** in the agent (`allowed_networks`, default `100.64.0.0/10`, plus loopback while `local_tunnel` is on).
 5. **Bearer token**, compared in constant time. After 10 failed attempts, an IP is blocked for 5 minutes.
 6. **Local user control:** pause access or switch to read-only mode at any time (tray mode only — in `--silent` mode there is no tray icon, so this layer is absent; the token, NetBird binding, IP allowlist and audit log still apply, and `self_uninstall` / the installer one-liner remove the agent).
 7. **Permissions** in the config: `allow_exec`, `allow_modify`, `allow_screenshot`, `read_only`.
 8. **Audit trail:** every call (time, client IP, tool, arguments, duration, result) goes to `logs\audit-YYYY-MM-DD.jsonl` and is kept for `log_retention_days`.
 
-Traffic is plain HTTP inside the WireGuard tunnel, which already encrypts and authenticates it.
+Traffic is plain HTTP inside the WireGuard (or RustDesk) tunnel, which already encrypts and authenticates it.
 
 ### Per-PC token vs. fleet token
 
@@ -174,6 +203,7 @@ The file lives next to the exe. If that folder isn't writable, it goes in `%LOCA
 | `listen_ip` | `""` | Empty means auto-detect NetBird (`wt0`, 100.64.0.0/10). Set it to override |
 | `token` | random | Bearer token (at least 16 characters) |
 | `allowed_networks` | `["100.64.0.0/10"]` | Client CIDRs allowed to connect |
+| `local_tunnel` | `true` | Also listen on `127.0.0.1` for a RustDesk TCP tunnel |
 | `allow_exec` / `allow_modify` / `allow_screenshot` | `true` | Per-category switches |
 | `read_only` | `false` | Allow read tools only (also toggled from the tray) |
 | `max_exec_timeout_seconds` | `600` | Upper limit for command timeouts |

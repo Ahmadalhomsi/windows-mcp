@@ -1,7 +1,7 @@
 //go:build windows
 
-// Package agent runs the MCP HTTP server bound to the NetBird interface and
-// tracks its status for the tray UI.
+// Package agent runs the MCP HTTP server bound to the NetBird interface (and
+// to 127.0.0.1 for RustDesk tunnels) and tracks its status for the tray UI.
 package agent
 
 import (
@@ -50,6 +50,7 @@ func (s State) String() string {
 type Status struct {
 	State         State
 	Addr          string // ip:port when listening
+	LocalAddr     string // 127.0.0.1:port when the local tunnel listener is up
 	Interface     string
 	Err           string
 	Paused        bool
@@ -64,7 +65,13 @@ const (
 	reconcileEvery = 5 * time.Second
 	maxAuthFails   = 10
 	failWindow     = 5 * time.Minute
+
+	// loopbackIP is where a RustDesk TCP tunnel delivers its connections.
+	loopbackIP = "127.0.0.1"
 )
+
+// detectNetBird is replaced in tests.
+var detectNetBird = netbird.Detect
 
 // Agent is the running service.
 type Agent struct {
@@ -88,6 +95,11 @@ type Agent struct {
 	lastCall *audit.Entry
 	calls    int64
 	fails    map[string][]time.Time
+
+	// Second listener on loopbackIP, independent of NetBird.
+	localSrv  *http.Server
+	localAddr string
+	localErr  string
 
 	changed chan struct{}
 	kick    chan struct{}
@@ -119,7 +131,7 @@ func New(cfg *config.Store, al *audit.Logger, log *slog.Logger) *Agent {
 		Audit:      al,
 		OnCall:     a.onCall,
 		Started:    a.started,
-		ListenAddr: a.Addr,
+		ListenAddr: a.reachableAddr,
 		Elevated:   a.elevated,
 	}
 	tools.Register(server, env)
@@ -149,13 +161,13 @@ func (a *Agent) instructions() string {
 	if a.elevated {
 		elev = "elevated (administrator)"
 	}
-	return fmt.Sprintf(`You are connected to the Windows PC %q%s through %s %s over a private NetBird network.
+	return fmt.Sprintf(`You are connected to the Windows PC %q%s through %s %s over a private connection (NetBird, or a RustDesk tunnel when NetBird is down).
 The agent runs as %s, %s. Commands run hidden in Windows PowerShell 5.1; the PC may use a Turkish or other non-English locale.
 This is likely a live point-of-sale or business PC with a cashier using it right now. Work like a careful remote support engineer:
 1. Start with agent_info, then read-only diagnostics (system_info, crash_summary, get_event_logs, list_services, list_processes, printers, hardware_devices, network_info, read_file).
 2. Form a hypothesis from evidence before changing anything.
 3. Before any change (kill_process, control_service, write_file, or a run_powershell/run_cmd that modifies state) explain what and why and get the technician's confirmation.
-4. Never reboot, log off, shut down, disable networking/NetBird, or delete data without explicit approval - you would lose the connection or disrupt sales.
+4. Never reboot, log off, shut down, disable networking/NetBird/RustDesk, or delete data without explicit approval - you would lose the connection or disrupt sales.
 5. The local user can pause access or switch the agent to read-only mode at any time; a policy error means respect it.
 6. self_uninstall removes the agent from this PC entirely (firewall rule, process, files) and drops the connection - call it only when the technician explicitly confirms the support session is over.`,
 		host, site, buildinfo.ProductName, buildinfo.Version, who, elev)
@@ -193,6 +205,16 @@ func (a *Agent) Addr() string {
 	return a.addr
 }
 
+// reachableAddr is Addr, or the local tunnel address while NetBird is down.
+func (a *Agent) reachableAddr() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.addr != "" {
+		return a.addr
+	}
+	return a.localAddr
+}
+
 // SetPaused blocks or allows all remote requests.
 func (a *Agent) SetPaused(p bool) {
 	a.paused.Store(p)
@@ -205,7 +227,7 @@ func (a *Agent) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := Status{
-		State: a.state, Addr: a.addr, Interface: a.iface, Err: a.lastErr,
+		State: a.state, Addr: a.addr, LocalAddr: a.localAddr, Interface: a.iface, Err: a.lastErr,
 		Paused: a.paused.Load(), ReadOnly: a.cfg.Get().ReadOnly,
 		LastCall: a.lastCall, Calls: a.calls,
 	}
@@ -246,10 +268,10 @@ func (a *Agent) Run(ctx context.Context) {
 			a.log.Info("config reloaded from disk")
 			a.notify()
 		}
-		a.reconcile()
+		a.reconcileAll()
 		select {
 		case <-ctx.Done():
-			a.stop()
+			a.Shutdown()
 			return
 		case <-t.C:
 		case <-a.kick:
@@ -262,10 +284,94 @@ func (a *Agent) desired() (ip string, iface string) {
 	if c.ListenIP != "" {
 		return c.ListenIP, "configured"
 	}
-	if nb, ok := netbird.Detect(); ok {
+	if nb, ok := detectNetBird(); ok {
 		return nb.IP.String(), nb.Name
 	}
 	return "", ""
+}
+
+// reconcileAll updates both listeners. An unwanted local listener is closed
+// before the main one binds and a wanted one is opened after it, so that
+// listen_ip can move to or from 127.0.0.1 without a port conflict.
+func (a *Agent) reconcileAll() {
+	want := a.desiredLocal()
+	a.mu.Lock()
+	cur := a.localAddr
+	a.mu.Unlock()
+	if cur != "" && cur != want {
+		a.stopLocal()
+	}
+	a.reconcile()
+	if want != "" && cur != want {
+		a.startLocal(want)
+	}
+}
+
+// desiredLocal returns the local tunnel address, or "" when it is disabled or
+// the main listener already covers it.
+func (a *Agent) desiredLocal() string {
+	c := a.cfg.Get()
+	if !c.LocalTunnel {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(c.ListenIP); err == nil && (ip.IsUnspecified() || ip.Unmap().String() == loopbackIP) {
+		return ""
+	}
+	return net.JoinHostPort(loopbackIP, strconv.Itoa(c.Port))
+}
+
+func (a *Agent) startLocal(addr string) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		a.localFailed(addr, err)
+		return
+	}
+	srv := a.newServer()
+	a.mu.Lock()
+	a.localSrv, a.localAddr, a.localErr = srv, addr, ""
+	a.mu.Unlock()
+	a.log.Info("listening for local tunnels", "addr", addr)
+	a.notify()
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			a.mu.Lock()
+			if a.localSrv == srv {
+				a.localSrv, a.localAddr = nil, "" // retried by the next reconcile
+			}
+			a.mu.Unlock()
+			a.localFailed(addr, err)
+		}
+	}()
+}
+
+// localFailed logs a local listener error once, not on every retry.
+func (a *Agent) localFailed(addr string, err error) {
+	a.mu.Lock()
+	repeat := a.localErr == err.Error()
+	a.localErr = err.Error()
+	a.mu.Unlock()
+	if !repeat {
+		a.log.Warn("local tunnel listener failed", "addr", addr, "err", err)
+		a.notify()
+	}
+}
+
+func (a *Agent) stopLocal() {
+	a.mu.Lock()
+	srv := a.localSrv
+	a.localSrv, a.localAddr = nil, ""
+	a.mu.Unlock()
+	shutdownServer(srv)
+	a.notify()
+}
+
+func (a *Agent) newServer() *http.Server {
+	return &http.Server{
+		Handler:           a.handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       5 * time.Minute,
+		ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
+	}
 }
 
 func (a *Agent) reconcile() {
@@ -295,12 +401,7 @@ func (a *Agent) reconcile() {
 		a.setState(StateError, "", iface, err.Error())
 		return
 	}
-	srv := &http.Server{
-		Handler:           a.handler,
-		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       5 * time.Minute,
-		ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
-	}
+	srv := a.newServer()
 	a.mu.Lock()
 	a.srv = srv
 	a.mu.Unlock()
@@ -327,24 +428,32 @@ func (a *Agent) stop() {
 	a.srv = nil
 	a.addr = ""
 	a.mu.Unlock()
-	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			srv.Close()
-		}
+	shutdownServer(srv)
+}
+
+func shutdownServer(srv *http.Server) {
+	if srv == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		srv.Close()
 	}
 }
 
-// Shutdown stops the listener.
-func (a *Agent) Shutdown() { a.stop() }
+// Shutdown stops both listeners.
+func (a *Agent) Shutdown() {
+	a.stop()
+	a.stopLocal()
+}
 
 // guard enforces source-IP allowlist, pause state, brute-force throttling and bearer auth.
 func (a *Agent) guard(requireAuth bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := remoteIP(r)
 		cfg := a.cfg.Get()
-		if !allowed(ip, cfg.AllowedNetworks) {
+		if !allowed(ip, cfg.AllowedNetworks) && !(cfg.LocalTunnel && isLoopback(ip)) {
 			a.log.Warn("rejected source address", "remote", ip)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -421,6 +530,11 @@ func remoteIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+func isLoopback(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.Unmap().IsLoopback()
 }
 
 func allowed(ip string, nets []string) bool {

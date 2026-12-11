@@ -33,6 +33,9 @@ type Config struct {
 	Token string `json:"token"`
 	// AllowedNetworks restricts which source addresses may connect (CIDR).
 	AllowedNetworks []string `json:"allowed_networks"`
+	// LocalTunnel also listens on 127.0.0.1, so the agent stays reachable
+	// through a RustDesk TCP tunnel while NetBird is down.
+	LocalTunnel bool `json:"local_tunnel"`
 
 	AllowExec       bool `json:"allow_exec"`       // run_powershell / run_cmd
 	AllowModify     bool `json:"allow_modify"`     // kill process, service control, write file
@@ -49,6 +52,7 @@ func Defaults() Config {
 	return Config{
 		Port:              8765,
 		AllowedNetworks:   []string{"100.64.0.0/10"}, // NetBird / CGNAT range
+		LocalTunnel:       true,
 		AllowExec:         true,
 		AllowModify:       true,
 		AllowScreenshot:   true,

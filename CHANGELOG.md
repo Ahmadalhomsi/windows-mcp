@@ -3,13 +3,25 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-11
+
+### Added
+- RustDesk tunnel fallback: the agent also listens on `127.0.0.1` (`local_tunnel`, default `true`, also for existing configs), so it stays reachable through a RustDesk TCP tunnel while NetBird is down. The token is still required, and nothing is exposed on LAN or Wi-Fi. The tray and the connection info show when the tunnel is available.
+
+### Fixed
+- Silent installer: the firewall step started the agent instead of running `--setup-firewall`, and waited for it forever.
+- Silent installer: the final check looks for the NetBird address instead of any listener on the port.
+
+### Security
+- Silent installer: `C:\ProgramData\WinMCP` is now readable by SYSTEM and Administrators only. Before, any user of the PC could read the token. Re-running the installer fixes existing installs.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added
 - `--silent` mode: background agent with no tray icon, no console output and no message boxes, for unattended installs (e.g. over RustDesk). Output goes to `logs\agent.log` only; the process runs until killed or until `self_uninstall` stops it.
 - `self_uninstall` tool (23rd): removes the firewall rule, stops the agent and deletes all agent files at the end of a remote session. The exe cannot delete itself while running, so a detached hidden `cmd.exe` waits for the exit and cleans up; plain `rmdir` (no `/s`) only removes folders it emptied, so unrelated files next to the exe are never touched.
 - `firewall.RemoveRule` (used by `self_uninstall`; reports "removed" vs "absent").
-- Silent remote install workflow: `winmcp-install.ps1` (hosted at `cp.masoft.com.tr`) with stable unversioned download URLs — one-line install, update-in-place (config/token kept) and `-Uninstall`.
+- Silent remote install workflow: `deploy\winmcp-install.ps1` (canonical copy; served at `cp.masoft.com.tr`) with stable unversioned download URLs — one-line install via `curl.exe` (the inPOS-updater pattern: iwr's progress bar crashes in RustDesk consoles), update-in-place (config/token kept) and `-Uninstall`.
 - `--setup-firewall` combined with `--silent` suppresses the success/error message boxes (exit code only), so installer scripts can check the outcome.
 
 ### Changed

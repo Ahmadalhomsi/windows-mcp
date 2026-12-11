@@ -203,6 +203,8 @@ func (u *ui) refresh() {
 		line, color = "⏸ Remote access paused", "gray"
 	case st.State == agent.StateListening:
 		line, color = "● Listening on "+st.Addr, "blue"
+	case st.State == agent.StateWaitingNetBird && st.LocalAddr != "":
+		line, color = "○ Waiting for NetBird (RustDesk tunnel ready)", "gray"
 	case st.State == agent.StateWaitingNetBird:
 		line, color = "○ Waiting for NetBird connection…", "gray"
 	case st.State == agent.StateError:
@@ -217,7 +219,7 @@ func (u *ui) refresh() {
 
 	if len(st.ActiveClients) > 0 && !st.Paused {
 		u.client.SetTitle("Technician connected: " + strings.Join(st.ActiveClients, ", "))
-		if color == "blue" {
+		if color == "blue" || (color == "gray" && st.LocalAddr != "") {
 			color = "orange"
 		}
 	} else {

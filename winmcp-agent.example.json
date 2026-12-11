@@ -6,6 +6,7 @@
   "allowed_networks": [
     "100.64.0.0/10"
   ],
+  "local_tunnel": true,
   "allow_exec": true,
   "allow_modify": true,
   "allow_screenshot": true,

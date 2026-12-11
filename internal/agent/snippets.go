@@ -57,8 +57,12 @@ func (a *Agent) PlainInfo() string {
 	if site == "" {
 		site = "-"
 	}
-	return fmt.Sprintf("PC: %s\nSite: %s\nMCP URL: %s\nAuthorization: Bearer %s",
+	info := fmt.Sprintf("PC: %s\nSite: %s\nMCP URL: %s\nAuthorization: Bearer %s",
 		host, site, a.urlOrPlaceholder(), c.Token)
+	if c.LocalTunnel {
+		info += fmt.Sprintf("\nWithout NetBird: RustDesk TCP tunnel to remote host %s, remote port %d", loopbackIP, c.Port)
+	}
+	return info
 }
 
 func (a *Agent) urlOrPlaceholder() string {
